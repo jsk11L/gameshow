@@ -115,6 +115,10 @@ namespace GameShow
         internal static string Root = Path.Combine(Data,"Library");
         internal static IFiles Files = new LocalFiles();
         internal readonly string Folder, Title, Platform, Genre, Executable, Art, Steam, Year, Disc, Bundled;
+        internal string DisplayTitle
+        {
+            get { return Folder=="Grand Theft Auto Complete"&&Title=="Grand Theft Auto Complete"?"Grand Theft Auto":Title; }
+        }
         internal string DirectoryPath { get { return SafePath.Under(Root, Folder); } }
 
         internal Game(string row)

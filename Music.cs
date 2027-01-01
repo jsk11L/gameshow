@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -18,6 +20,7 @@ namespace GameShow
         internal TrackList(string root) { Root=root; }
         internal string Find(int index,Func<string,bool> exists)
         {
+            if(Root==null)return null;
             foreach(string ext in new[]{".wav",".mp3"})
             {
                 string path=Path.Combine(Root,(index+1).ToString("00")+ext);
@@ -37,9 +40,10 @@ namespace GameShow
         private readonly MediaPlayer player=new MediaPlayer();
         private readonly TrackList tracks;
         private readonly HashSet<int> failed=new HashSet<int>();
-        private readonly ComboBox selector=new ComboBox { Width=210, Margin=new Thickness(8), FontSize=14 };
+        private readonly ToggleButton selector=Paint.Chip("Temas",false);
+        private readonly WrapPanel trackChoices=new WrapPanel { Visibility=Visibility.Collapsed, HorizontalAlignment=HorizontalAlignment.Center };
         private readonly TextBlock status=Paint.Text("Música en pausa",12,Paint.Muted);
-        private bool selecting, opened;
+        private bool opened;
         private bool muted;
         private double volume=.35;
         private readonly DispatcherTimer progress=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(400) };
@@ -48,12 +52,75 @@ namespace GameShow
         internal MusicDeck(string root)
         {
             tracks=new TrackList(root); player.Volume=.35;
-            for(int i=0;i<10;i++) selector.Items.Add((i+1).ToString("00")+" / "+TrackList.Names[i]);
-            selector.SelectedIndex=0;
-            selector.SelectionChanged+=(s,e)=> { if(!selecting) Select(selector.SelectedIndex,Playing); };
+            for(int i=0;i<TrackList.Names.Length;i++)
+            {
+                int index=i;
+                var chip=Paint.Chip(TrackLabel(index),index==0);
+                chip.Click+=(s,e)=>PickTrack(index);
+                chip.PreviewKeyDown+=(s,e)=> {
+                    if(e.Key==Key.Enter){PickTrack(index);e.Handled=true;return;}
+                    int step=e.Key==Key.Left||e.Key==Key.Up?-1:e.Key==Key.Right||e.Key==Key.Down?1:0;
+                    if(step==0)return;
+                    int count=trackChoices.Children.Count;
+                    ((ToggleButton)trackChoices.Children[(index+step+count)%count]).Focus();e.Handled=true;
+                };
+                trackChoices.Children.Add(chip);
+            }
+            selector.MinWidth=205;selector.Margin=new Thickness(0,0,8,0);selector.VerticalAlignment=VerticalAlignment.Center;
+            selector.Click+=(s,e)=>ShowSelector(selector.IsChecked==true,true);
+            selector.PreviewKeyDown+=(s,e)=> {
+                if(e.Key==Key.Down||e.Key==Key.Enter){ShowSelector(true,true);e.Handled=true;}
+            };
+            UpdateSelection();
             player.MediaEnded+=(s,e)=>Advance(1);
             player.MediaFailed+=(s,e)=> { failed.Add(Current); opened=false; Advance(1); };
             player.MediaOpened+=(s,e)=> { ApplySettings(); status.Text=TrackList.Names[Current]+(Playing?" · reproduciendo":" · pausa"); };
+        }
+        private static string TrackLabel(int index) { return (index+1).ToString("00")+" / "+TrackList.Names[index]; }
+
+        private void UpdateSelection()
+        {
+            selector.Content=Paint.Text(TrackLabel(Current)+(selector.IsChecked==true?" ▴":" ▾"),13,Paint.Pearl,true);
+            System.Windows.Automation.AutomationProperties.SetName(selector,"Elegir tema: "+TrackList.Names[Current]);
+            for(int i=0;i<trackChoices.Children.Count;i++)((ToggleButton)trackChoices.Children[i]).IsChecked=i==Current;
+        }
+
+        internal void ShowSelector(bool open,bool focus)
+        {
+            selector.IsChecked=open;
+            trackChoices.Visibility=open?Visibility.Visible:Visibility.Collapsed;
+            UpdateSelection();
+            if(focus)
+            {
+                if(open)((ToggleButton)trackChoices.Children[Current]).Focus();
+                else selector.Focus();
+            }
+        }
+
+        internal bool CloseSelector()
+        {
+            if(trackChoices.Visibility!=Visibility.Visible)return false;
+            ShowSelector(false,true);
+            return true;
+        }
+
+        private void PickTrack(int index) { Select(index,Playing); ShowSelector(false,true); }
+
+        internal void CheckSelectorFixture(Window owner)
+        {
+            var presentation=PresentationSource.FromVisual(owner);
+            Action<UIElement,Key> key=(target,value)=> {
+                var args=new KeyEventArgs(Keyboard.PrimaryDevice,presentation,Environment.TickCount,value) {RoutedEvent=Keyboard.PreviewKeyDownEvent};
+                target.RaiseEvent(args);
+                if(!args.Handled)throw new InvalidOperationException("Track key was not handled: "+value);
+            };
+            key(selector,Key.Down);
+            if(trackChoices.Visibility!=Visibility.Visible||trackChoices.Children.Count!=10)throw new InvalidOperationException("Keyboard did not open track choices.");
+            key((ToggleButton)trackChoices.Children[0],Key.Right);
+            key((ToggleButton)trackChoices.Children[1],Key.Enter);
+            if(Current!=1||Playing||trackChoices.Visibility!=Visibility.Collapsed)throw new InvalidOperationException("Track selection did not stay silent and close.");
+            key(selector,Key.Down);key(selector,Key.Escape);
+            if(trackChoices.Visibility!=Visibility.Collapsed)throw new InvalidOperationException("Escape did not close track choices.");
         }
         private void ApplySettings() { player.IsMuted=muted; player.Volume=volume; }
         private void ClosePlayer()
@@ -66,7 +133,7 @@ namespace GameShow
         private void Select(int index,bool play)
         {
             ClosePlayer(); opened=false; Current=index;
-            selecting=true; selector.SelectedIndex=index; selecting=false;
+            UpdateSelection();
             string path=tracks.Find(index,File.Exists);
             if(path==null) { Playing=false; status.Text="Falta el tema. Pulsa Play para volver a buscar."; return; }
             try { player.Open(new Uri(path)); ApplySettings(); opened=true; Playing=play; if(play) player.Play(); status.Text=TrackList.Names[index]+(play?" · reproduciendo":" · pausa"); }
@@ -89,6 +156,7 @@ namespace GameShow
         internal UIElement Build()
         {
             var grid=new StackPanel { Margin=new Thickness(16,6,16,6) };
+            grid.Children.Add(trackChoices);
             var row=new WrapPanel { HorizontalAlignment=HorizontalAlignment.Center };
             row.Children.Add(selector);
             var previous=Paint.Command("⏮",()=>Advance(-1)); previous.ToolTip="Anterior";System.Windows.Automation.AutomationProperties.SetName(previous,"Tema anterior");row.Children.Add(previous);

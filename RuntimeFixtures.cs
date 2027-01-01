@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Reflection;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
@@ -107,12 +108,12 @@ namespace GameShow
                 {
                     var flags=BindingFlags.Instance|BindingFlags.NonPublic;
                     var player=(MediaPlayer)typeof(MusicDeck).GetField("player",flags).GetValue(deck);
-                    var selector=(ComboBox)typeof(MusicDeck).GetField("selector",flags).GetValue(deck);
+                    var choices=(WrapPanel)typeof(MusicDeck).GetField("trackChoices",flags).GetValue(deck);
                     var select=typeof(MusicDeck).GetMethod("Select",flags);
                     string[] names={"Oxide Sprint","Glass Relay","Null Parade","Static Orchard","Acid Dial","Copper Teeth","Cobalt Flood","Ghost Sector","Pixel Bruise","Last Cartridge"};
                     for(int i=0;i<10;i++)
                     {
-                        Check(selector.Items[i].ToString()==(i+1).ToString("00")+" / "+names[i],"Named track order");
+                        Check(((TextBlock)((ToggleButton)choices.Children[i]).Content).Text==(i+1).ToString("00")+" / "+names[i],"Named track order");
                         player.IsMuted=true; player.Volume=.17;
                         select.Invoke(deck,new object[]{i,false});
                         Check(player.IsMuted && Math.Abs(player.Volume-.17)<.00001,"Mute/volume lost on track "+(i+1));
@@ -139,11 +140,92 @@ namespace GameShow
                 Directory.Delete(root);
             }
         }
+        private static void PlaytimeFixtures()
+        {
+            string directory=Path.Combine(Game.Data,"playtime-fixture-"+Guid.NewGuid().ToString("N"));
+            var store=new PlaytimeStore(directory);
+            Guid first=Guid.NewGuid(),second=Guid.NewGuid(),third=Guid.NewGuid();
+            var observed=new SessionObservation(time=>{store.Record(first,"StableFolder",time);return true;});
+            observed.ConfirmActive(TimeSpan.Zero,true);observed.ConfirmActive(TimeSpan.FromMilliseconds(900),true);observed.Flush();
+            Check(!Directory.Exists(directory),"Early exit creates no history");
+            observed.ConfirmActive(TimeSpan.FromSeconds(2),true);
+            observed.ConfirmActive(TimeSpan.FromSeconds(6),true);
+            Check(new PlaytimeStore(directory).Totals()["StableFolder"]==TimeSpan.FromSeconds(2).Ticks,"Restart only recovers durable checkpoint");
+            observed.ConfirmActive(TimeSpan.FromSeconds(7),true);
+            observed.ConfirmActive(TimeSpan.FromSeconds(3),false);
+            Check(store.Totals()["StableFolder"]==TimeSpan.FromSeconds(7).Ticks,"Checkpoint grows monotonically");
+            observed.ConfirmActive(TimeSpan.FromMilliseconds(8150),true);observed.Flush();observed.Flush();
+            store.Record(first,"stablefolder",TimeSpan.FromSeconds(7));
+            store.Record(second,"StableFolder",TimeSpan.FromSeconds(4));
+            store.Record(third,"Other",TimeSpan.FromSeconds(5));
+            string malformed=Path.Combine(directory,Guid.NewGuid().ToString("N")+".session");
+            string partial=Path.Combine(directory,"incomplete.tmp");
+            File.WriteAllText(malformed,"invalid\trecord");File.WriteAllText(partial,"StableFolder\t99999999999");
+            var totals=new PlaytimeStore(directory).Totals();
+            Check(totals.Count==2&&totals["StableFolder"]==TimeSpan.FromMilliseconds(12150).Ticks,"Restart merges distinct sessions without duplicate or partial writes");
+            try {store.Record(first,"Other",TimeSpan.FromSeconds(9));throw new Exception("Session accepted a different game ID");}
+            catch(IOException) { }
+            var renamed=new Game("StableFolder|New display label|PC|Test|fixture.exe|||2026||");
+            var other=new Game("Other|Other|PC|Test|fixture.exe|||2026||");
+            var missing=new Game("Missing|Missing|PC|Test|fixture.exe|||2026||");
+            var games=new[]{missing,renamed,other};
+            Check(PlaytimeStore.Order(games,totals,true).SequenceEqual(new[]{renamed,other,missing}),"Most played order");
+            Check(PlaytimeStore.Order(games,totals,false).SequenceEqual(new[]{other,renamed,missing}),"Least played order with unplayed last");
+            var gta=new Game("Grand Theft Auto Complete|Grand Theft Auto Complete|PC|Test|fixture.exe|||2026||");
+            var gta2=new Game("GTA2|Grand Theft Auto 2|PC|Test|fixture.exe|||2026||");
+            Check(gta.DisplayTitle=="Grand Theft Auto"&&gta.Folder=="Grand Theft Auto Complete"&&gta.Title==gta.Folder,"Display alias leaves catalog ID intact");
+            Check(gta2.DisplayTitle==gta2.Title,"Second title stays distinct");
+
+            TimeSpan focused=TimeSpan.Zero;
+            var focus=new SessionObservation(time=>{focused=time;return true;});
+            focus.ConfirmActive(TimeSpan.Zero,false);
+            focus.ConfirmActive(TimeSpan.FromSeconds(1),true);
+            focus.ConfirmActive(TimeSpan.FromSeconds(2),true);
+            focus.ConfirmActive(TimeSpan.FromSeconds(3),false);
+            focus.ConfirmActive(TimeSpan.FromSeconds(40),false);
+            focus.ConfirmActive(TimeSpan.FromSeconds(41),true);
+            focus.Flush();
+            Check(focused==TimeSpan.FromSeconds(1),"Background and first resumed sample add no time");
+            focus.ConfirmActive(TimeSpan.FromSeconds(42),true);focus.Flush();
+            Check(focused==TimeSpan.FromSeconds(2),"A consecutive foreground sample resumes accounting");
+            TimeSpan uninterrupted=TimeSpan.Zero;
+            var stalled=new SessionObservation(time=>{uninterrupted=time;return true;},TimeSpan.FromMilliseconds(200));
+            stalled.ConfirmActive(TimeSpan.Zero,true);
+            stalled.ConfirmActive(TimeSpan.FromSeconds(8),true);
+            stalled.Flush();Check(uninterrupted==TimeSpan.Zero,"A stall does not backfill the time between samples");
+            stalled.ConfirmActive(TimeSpan.FromMilliseconds(8050),true);stalled.Flush();
+            Check(uninterrupted==TimeSpan.FromMilliseconds(50),"Tracking resumes after a stalled observer");
+            int attempts=0;
+            var retry=new SessionObservation(time=>++attempts>=2);
+            retry.ConfirmActive(TimeSpan.Zero,true);retry.ConfirmActive(TimeSpan.FromSeconds(2),true);
+            retry.ConfirmActive(TimeSpan.FromSeconds(3),true);
+            Check(attempts==1,"Failed checkpoint does not retry at polling frequency");
+            retry.Flush();retry.Flush();Check(attempts==2,"Final flush retries a failed checkpoint once");
+
+            var spec=new ProcessStartInfo(Path.Combine(Game.Data,"GameShow.ProcessFixture.exe"),"child") {WorkingDirectory=Game.Data,UseShellExecute=false};
+            using(var cancel=new System.Threading.CancellationTokenSource())
+            {
+                Guid cancelled=Guid.NewGuid();
+                string result=new GameSession().Run(spec,TimeSpan.FromSeconds(8),cancel.Token,time=> {
+                    store.Record(cancelled,"Close fixture",time);cancel.Cancel();return true;
+                },()=>true);
+                Check(result.Contains("cerrado")&&store.Totals()["Close fixture"]>0,"Graceful close preserves confirmed time");
+                File.Delete(Path.Combine(directory,cancelled.ToString("N")+".session"));
+            }
+            int failedWrites=0;
+            try {new GameSession().Run(new ProcessStartInfo(Path.Combine(Game.Data,"missing-fixture.exe")),TimeSpan.FromSeconds(1),System.Threading.CancellationToken.None,_=>{failedWrites++;return true;},()=>true);}
+            catch(System.ComponentModel.Win32Exception) { }
+            Check(failedWrites==0,"Launch failure saves no duration");
+            foreach(Guid id in new[]{first,second,third})File.Delete(Path.Combine(directory,id.ToString("N")+".session"));
+            File.Delete(malformed);File.Delete(partial);Directory.Delete(directory);
+            Console.WriteLine("PASS: foreground, background and resume intervals, monotonic playtime, persistence, restart, deduplication, recovery, sorting, graceful close and failed launch.");
+        }
         internal static void Run()
         {
             CoverFixtures();
             DetailsAndSelectionFixtures();
             MusicStateFixtures();
+            PlaytimeFixtures();
             var list=new TrackList(Path.Combine(Game.Data,"absent-fixture-music"));
             Check(list.Find(0,p=>false)==null,"Missing music");
             Check(list.Find(9,p=>p.EndsWith("10.mp3")).EndsWith("10.mp3"),"MP3 fallback");
