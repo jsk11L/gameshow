@@ -7,6 +7,9 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
+using System.Windows.Interop;
+using System.Runtime.InteropServices;
 using System.Windows.Input;
 using System.Windows.Markup;
 using System.Windows.Media;
@@ -46,6 +49,25 @@ namespace GameShow
              <Trigger Property='IsEnabled' Value='False'><Setter TargetName='frame' Property='Opacity' Value='.45'/></Trigger>
            </ControlTemplate.Triggers>
           </ControlTemplate>");
+        private static readonly ControlTemplate ChipTemplate = (ControlTemplate)XamlReader.Parse(@"
+          <ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='ToggleButton'>
+            <Border x:Name='frame' CornerRadius='18' Background='#222228' BorderBrush='#686872' BorderThickness='2' Padding='{TemplateBinding Padding}'>
+              <ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center'/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='frame' Property='Background' Value='#3f1823'/><Setter TargetName='frame' Property='BorderBrush' Value='#ff6870'/></Trigger>
+              <Trigger Property='IsChecked' Value='True'><Setter TargetName='frame' Property='Background' Value='#921d31'/><Setter TargetName='frame' Property='BorderBrush' Value='#ff6870'/></Trigger>
+              <Trigger Property='IsKeyboardFocused' Value='True'><Setter TargetName='frame' Property='BorderBrush' Value='#ffffff'/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>");
+
+        internal static ToggleButton Chip(string label,bool active)
+        {
+            var chip=new ToggleButton { Content=Text(label,13,Pearl,true),Template=ChipTemplate,IsChecked=active,
+                MinHeight=34,Margin=new Thickness(0,0,7,6),Padding=new Thickness(13,4,13,4) };
+            System.Windows.Automation.AutomationProperties.SetName(chip,label);
+            return chip;
+        }
 
         internal static TextBlock Text(string t,double size,Brush brush=null,bool bold=false)
         {
@@ -87,23 +109,36 @@ namespace GameShow
         {
             double w=ActualWidth,h=ActualHeight; if(w<1||h<1)return;
             dc.DrawRectangle(Paint.Background,null,new Rect(0,0,w,h));
-            for(int side=0;side<2;side++)
+            dc.PushClip(new RectangleGeometry(new Rect(0,0,w,h)));
+            double left=w*.125, top=h*.48;
+            var vertices=new Point[6];
+            for(int i=0;i<6;i++)
             {
-                double cx=side==0?w*.14:w*.86;
-                for(int ring=0;ring<4;ring++)
-                {
-                    Point? previous=null;
-                    for(int n=0;n<=72;n++)
-                    {
-                        double a=n*Math.PI/36, b=Phase+ring*.5;
-                        double r=43+ring*13+12*Math.Cos(a*3+b);
-                        double x=r*Math.Cos(a), y=r*Math.Sin(a);
-                        var p=new Point(cx+x*Math.Cos(b)-y*.35*Math.Sin(b),h*.5+x*Math.Sin(b)*.3+y*.65);
-                        if(previous.HasValue)dc.DrawLine(new Pen(Paint.Color(ring==1?"#f8f8f9":"#bbef2231"),ring==1?1.3:.8),previous.Value,p);
-                        previous=p;
-                    }
-                }
+                double angle=Phase + i*Math.PI/3;
+                vertices[i]=new Point(left+108*Math.Cos(angle),top+55*Math.Sin(angle));
             }
+            for(int i=0;i<6;i++)
+            {
+                var face=new StreamGeometry();
+                using(var geometry=face.Open())
+                {
+                    geometry.BeginFigure(new Point(left-18,top-71),true,true);
+                    geometry.LineTo(vertices[i],true,false);
+                    geometry.LineTo(vertices[(i+1)%6],true,false);
+                }
+                dc.DrawGeometry(Paint.Color(i%2==0?"#521622":"#241117"),new Pen(Paint.Copper,1),face);
+            }
+            double right=w*.84;
+            for(int i=0;i<12;i++)
+            {
+                double y=top-46+i*9;
+                double reach=88+20*Math.Sin(i*.6);
+                dc.DrawLine(new Pen(Paint.Color("#67212d"),1),new Point(right-reach,y+27),new Point(right+reach,y-27));
+            }
+            double scan=right+Math.Sin(Phase*1.7+.8)*87;
+            dc.DrawLine(new Pen(Paint.Copper,2),new Point(scan-20,top-55),new Point(scan+20,top+55));
+            dc.DrawEllipse(Paint.Pearl,null,new Point(scan,top),3,3);
+            dc.Pop();
             dc.DrawLine(new Pen(Paint.Red,1),new Point(0,h-1),new Point(w,h-1));
         }
     }
@@ -113,6 +148,7 @@ namespace GameShow
         private readonly List<Game> games;
         private readonly Profiles profiles;
         private readonly Artwork artwork=new Artwork();
+        private DetailsCatalog details;
         private readonly MusicDeck music=new MusicDeck(Path.Combine(Game.Data,"Music"));
         private readonly Dictionary<Game,string> statuses=new Dictionary<Game,string>();
         private readonly WrapPanel covers=new WrapPanel { HorizontalAlignment=HorizontalAlignment.Center };
@@ -127,6 +163,10 @@ namespace GameShow
         private readonly System.Windows.Forms.NotifyIcon tray=new System.Windows.Forms.NotifyIcon();
         private readonly Random random=new Random();
         private readonly List<DispatcherTimer> effects=new List<DispatcherTimer>();
+        private readonly StackPanel filterPanel=new StackPanel { Visibility=Visibility.Collapsed, MaxWidth=1120, Margin=new Thickness(16,0,16,14) };
+        private Button filterButton;
+        private IInputElement returnFocus;
+        private Game activeDetail;
         private TextBlock logo;
         private string platform,genre;
         private bool onlyReady,closed,sessionActive,reduced;
@@ -136,6 +176,8 @@ namespace GameShow
         internal bool TrayVisible { get { return tray.Visible; } }
         internal string LastSession;
         private bool SafeMode { get { return EntryPoint.Smoke||EntryPoint.Fixture||EntryPoint.Demo; } }
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr window,int attribute,ref int value,int size);
         internal Shelf(List<Game> games)
         {
             this.games=games;
@@ -143,23 +185,28 @@ namespace GameShow
             profiles=new Profiles(Path.Combine(Game.Data,SafeMode?"missing-safe-profile.tsv":"emuladores.tsv"));
             Title="GameShow / Local collection"; Width=1440; Height=1000; MinWidth=1000; MinHeight=720;
             Background=Paint.Background; Foreground=Paint.Pearl; FontFamily=new FontFamily("Consolas"); UseLayoutRounding=true;
+            SourceInitialized+=(s,e)=> {
+                int dark=1;
+                var handle=new WindowInteropHelper(this).Handle;
+                if(DwmSetWindowAttribute(handle,20,ref dark,4)!=0) DwmSetWindowAttribute(handle,19,ref dark,4);
+            };
             using(var stream=System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("GameShow.Icon"))
             {
                 if(stream!=null)
                 {
                     byte[] data; using(var buffer=new MemoryStream()){stream.CopyTo(buffer);data=buffer.ToArray();}
-                    using(var ms=new MemoryStream(data)) Icon=BitmapFrame.Create(ms,BitmapCreateOptions.None,BitmapCacheOption.OnLoad);
+                    using(var ms=new MemoryStream(data)) Icon=new IconBitmapDecoder(ms,BitmapCreateOptions.None,BitmapCacheOption.OnLoad).Frames.First(frame=>frame.PixelWidth==32);
                     using(var ms=new MemoryStream(data)) using(var icon=new System.Drawing.Icon(ms)) tray.Icon=(System.Drawing.Icon)icon.Clone();
                 }
             }
             tray.Text="GameShow · restaurar"; tray.MouseClick+=(s,e)=> { if(e.Button==System.Windows.Forms.MouseButtons.Left) RestoreFromTray(); };
             var menu=new System.Windows.Forms.ContextMenuStrip(); menu.Items.Add("Restaurar",null,(s,e)=>RestoreFromTray()); tray.ContextMenuStrip=menu;
             Content=Build();
-            heartbeat.Tick+=(s,e)=>Refresh(); if(!SafeMode) heartbeat.Start();
+            heartbeat.Tick+=(s,e)=>Refresh(false); if(!SafeMode) heartbeat.Start();
             motion.Tick+=(s,e)=> { if(reduced)return; hero.Phase+=.018;hero.InvalidateVisual();logo.RenderTransform=new SkewTransform(Math.Sin(hero.Phase)*2,0); };
             if(!EntryPoint.Smoke)motion.Start();
             Closed+=(s,e)=> {closed=true;heartbeat.Stop();motion.Stop();foreach(var timer in effects)timer.Stop();music.Dispose();tray.Visible=false;if(tray.Icon!=null)tray.Icon.Dispose();tray.Dispose();};
-            PreviewKeyDown+=(s,e)=> { if(e.Key==Key.F5){Refresh();e.Handled=true;} if(e.Key==Key.Escape)overlay.Visibility=Visibility.Collapsed;if(e.Key==Key.F&&Keyboard.Modifiers==ModifierKeys.Control){search.Focus();search.SelectAll();e.Handled=true;} };
+            PreviewKeyDown+=(s,e)=>e.Handled=HandleKey(e.Key,Keyboard.Modifiers)||e.Handled;
             Refresh();
         }
         private UIElement Build()
@@ -185,36 +232,69 @@ namespace GameShow
             var bar=Paint.Row();bar.Margin=new Thickness(0,18,0,12);
             var label=Paint.Text("Buscar",14);label.VerticalAlignment=VerticalAlignment.Center;label.Margin=new Thickness(0,0,12,0);bar.Children.Add(label);
             search.Width=420;search.ToolTip="Título, plataforma o género";System.Windows.Automation.AutomationProperties.SetName(search,"Buscar juegos");search.TextChanged+=(s,e)=>DrawGames();bar.Children.Add(search);
-            var filters=Paint.Command("Filtros ▾",()=>{});filters.Margin=new Thickness(12,0,0,0);
-            filters.Click+=(s,e)=>OpenFilters(filters);bar.Children.Add(filters);
-            main.Children.Add(bar);main.Children.Add(covers);scroll.Content=main;body.Children.Add(scroll);
+            filterButton=Paint.Command("Filtros ▾",ToggleFilters);filterButton.Margin=new Thickness(12,0,0,0);
+            bar.Children.Add(filterButton);
+            BuildFilters();main.Children.Add(bar);main.Children.Add(filterPanel);main.Children.Add(covers);scroll.Content=main;body.Children.Add(scroll);
             overlay.Child=new ScrollViewer { Content=panel,VerticalScrollBarVisibility=ScrollBarVisibility.Auto };body.Children.Add(overlay);
             return outer;
         }
-        private void OpenFilters(Button owner)
+        private void ToggleFilters()
         {
-            var menu=new ContextMenu { Background=Paint.Panel,Foreground=Paint.Pearl };
-            var platforms=new MenuItem { Header="Plataforma" };menu.Items.Add(platforms);
-            foreach(string option in new[]{"Todas"}.Concat(games.Select(g=>g.Platform).Distinct().OrderBy(x=>x)))
-            {
-                string value=option;var item=new MenuItem { Header=value,IsCheckable=true,IsChecked=(platform??"Todas")==value };
-                item.Click+=(s,e)=> {platform=value=="Todas"?null:value;DrawGames();};platforms.Items.Add(item);
-            }
-            var genres=new MenuItem { Header="Género" };menu.Items.Add(genres);
-            foreach(string option in new[]{"Todos"}.Concat(games.Select(g=>g.Genre).Distinct().OrderBy(x=>x)))
-            {
-                string value=option;var item=new MenuItem { Header=value,IsCheckable=true,IsChecked=(genre??"Todos")==value };
-                item.Click+=(s,e)=> {genre=value=="Todos"?null:value;DrawGames();};genres.Items.Add(item);
-            }
-            var ready=new MenuItem { Header="Solo archivos localizados",IsCheckable=true,IsChecked=onlyReady };ready.Click+=(s,e)=> {onlyReady=ready.IsChecked;DrawGames();};menu.Items.Add(ready);
-            var reduce=new MenuItem { Header="Reducir movimiento",IsCheckable=true,IsChecked=reduced };reduce.Click+=(s,e)=> {reduced=reduce.IsChecked;if(reduced){hero.Phase=0;hero.InvalidateVisual();logo.RenderTransform=Transform.Identity;}};menu.Items.Add(reduce);
-            menu.PlacementTarget=owner;menu.IsOpen=true;
+            bool opening=filterPanel.Visibility!=Visibility.Visible;
+            filterPanel.Visibility=opening?Visibility.Visible:Visibility.Collapsed;
+            filterButton.Content=Paint.Text(opening?"Filtros ▴":"Filtros ▾",14,Paint.Pearl,true);
         }
-        private void Refresh()
+        private void BuildFilters()
         {
-            foreach(var game in games)statuses[game]=SafeMode?"Solo nombres":game.Status(profiles);
+            AddFilterGroup("Plataforma",games.Select(g=>g.Platform),value=>platform=value);
+            AddFilterGroup("Género",games.Select(g=>g.Genre),value=>genre=value);
+            var options=new WrapPanel();filterPanel.Children.Add(options);
+            if(!SafeMode)
+            {
+                var ready=Paint.Chip("Solo archivos localizados",onlyReady);
+                ready.Click+=(s,e)=> {onlyReady=ready.IsChecked==true;DrawGames();};options.Children.Add(ready);
+            }
+            var reduce=Paint.Chip("Reducir movimiento",reduced);
+            reduce.Click+=(s,e)=> {reduced=reduce.IsChecked==true;if(reduced){hero.Phase=0;hero.InvalidateVisual();logo.RenderTransform=Transform.Identity;}};
+            options.Children.Add(reduce);
+        }
+        private void AddFilterGroup(string label,IEnumerable<string> options,Action<string> select)
+        {
+            var caption=Paint.Text(label,12,Paint.Muted,true);caption.Margin=new Thickness(0,0,0,4);filterPanel.Children.Add(caption);
+            var row=new WrapPanel();filterPanel.Children.Add(row);
+            foreach(string option in new string[]{null}.Concat(options.Distinct().OrderBy(value=>value)))
+            {
+                string value=option;
+                var chip=Paint.Chip(value??"Todos",value==null);
+                System.Windows.Automation.AutomationProperties.SetName(chip,label+": "+(value??"Todos"));
+                chip.Click+=(s,e)=> {
+                    foreach(ToggleButton item in row.Children)item.IsChecked=item==chip;
+                    select(value);DrawGames();
+                };
+                row.Children.Add(chip);
+            }
+        }
+        private void Refresh() { Refresh(true); }
+
+        private void Refresh(bool manual)
+        {
+            if(manual)
+            {
+                artwork.Clear();details=DetailsCatalog.Load(Path.Combine(Game.Data,"Details.tsv"));
+                if(details.Error!=null)Tell(details.Error);
+                else if(details.Ignored>0)Tell("Details.tsv: se omitieron filas inválidas o duplicadas.");
+            }
+            bool changed=manual;
+            foreach(var game in games)
+            {
+                string before;
+                var status=SafeMode?"Solo nombres":game.Status(profiles);
+                if(!statuses.TryGetValue(game,out before)||before!=status){statuses[game]=status;changed=true;}
+            }
+            if(!changed)return;
             total.Text=games.Count+" juegos / "+(SafeMode?"vista segura":statuses.Values.Count(s=>s==Detection.Ready)+" localizados");
             DrawGames();
+            if(manual&&activeDetail!=null&&overlay.Visibility==Visibility.Visible)Details(activeDetail);
         }
         private List<Game> VisibleGames()
         {
@@ -238,18 +318,65 @@ namespace GameShow
         private void BeginPanel(string title)
         {
             foreach(var timer in effects)timer.Stop();effects.Clear();
+            activeDetail=null;
+            if(overlay.Visibility!=Visibility.Visible)returnFocus=Keyboard.FocusedElement;
             panel.Children.Clear();overlay.Visibility=Visibility.Visible;
-            var close=Paint.Command("Cerrar ×",()=>overlay.Visibility=Visibility.Collapsed);close.HorizontalAlignment=HorizontalAlignment.Right;panel.Children.Add(close);
+            var close=Paint.Command("Cerrar ×",ClosePanel);close.HorizontalAlignment=HorizontalAlignment.Right;panel.Children.Add(close);
             var heading=Paint.Text(title,25,Paint.Pearl,true);heading.TextWrapping=TextWrapping.Wrap;heading.Margin=new Thickness(0,10,0,12);panel.Children.Add(heading);
+            close.Focus();
+        }
+        private void ClosePanel()
+        {
+            foreach(var timer in effects)timer.Stop();effects.Clear();
+            overlay.Visibility=Visibility.Collapsed;
+            activeDetail=null;
+            if(returnFocus!=null)Keyboard.Focus(returnFocus);
+            returnFocus=null;
+        }
+        private bool HandleKey(Key key,ModifierKeys modifiers)
+        {
+            if(key==Key.F5){Refresh();return true;}
+            if(key==Key.F&&modifiers==ModifierKeys.Control){search.Focus();search.SelectAll();return true;}
+            if(key!=Key.Escape)return false;
+            if(overlay.Visibility==Visibility.Visible){ClosePanel();return true;}
+            if(filterPanel.Visibility==Visibility.Visible){ToggleFilters();filterButton.Focus();return true;}
+            return false;
         }
         private void Tell(string text) {notice.Text=text;}
         private void Details(Game game)
         {
             BeginPanel(game.Title);
+            activeDetail=game;
             var row=new DockPanel();var poster=new Poster { Width=190,Height=280,Margin=new Thickness(0,0,24,0) };poster.Show(game,artwork.Get(game));DockPanel.SetDock(poster,Dock.Left);row.Children.Add(poster);
             var copy=new StackPanel();copy.Children.Add(Paint.Text(game.Platform+" / "+game.Genre+" / "+game.Year,14,Paint.Muted));
-            var detail=Paint.Text(SafeMode?"Vista segura: no se consultan archivos del juego.":game.Detect(profiles).Detail,14,Paint.Pearl);detail.TextWrapping=TextWrapping.Wrap;detail.Margin=new Thickness(0,16,0,16);copy.Children.Add(detail);
-            copy.Children.Add(Paint.Command(EntryPoint.AllowLaunch?"Preparar lanzamiento":"Ver comando",()=>Prepare(game),true));row.Children.Add(copy);panel.Children.Add(row);
+            var info=details.For(game.Folder);
+            AddFact(copy,"Descripción",info.Description,null);
+            AddFact(copy,"Metascore",info.Score==null?null:info.Score+" / 100",info.ScoreSource,true);
+            AddFact(copy,"Controles",info.Controls,info.ControlsSource,true);
+            if(!SafeMode)AddFact(copy,"Archivos locales",game.Detect(profiles).Detail,null);
+            var play=Paint.Command("Jugar",()=>Prepare(game),true);play.HorizontalAlignment=HorizontalAlignment.Left;
+            if(SafeMode)play.ToolTip="Lanzamiento desactivado en vista segura";
+            copy.Children.Add(play);row.Children.Add(copy);panel.Children.Add(row);
+        }
+        private void AddFact(Panel target,string title,string value,string source,bool showSource=false)
+        {
+            var label=Paint.Text(title,12,Paint.Muted,true);label.Margin=new Thickness(0,10,0,4);target.Children.Add(label);
+            var text=Paint.Text(string.IsNullOrEmpty(value)?"Sin verificar":value,14,Paint.Pearl);text.TextWrapping=TextWrapping.Wrap;target.Children.Add(text);
+            if(!showSource)return;
+            var attribution=Paint.Text("",12,Paint.Muted);attribution.TextWrapping=TextWrapping.Wrap;attribution.Margin=new Thickness(0,4,0,4);
+            attribution.Inlines.Add("Fuente / ");
+            Uri uri=GameDetails.SourceLink(source);
+            if(uri==null)attribution.Inlines.Add(string.IsNullOrEmpty(source)?"Sin verificar":source);
+            else
+            {
+                var link=new Hyperlink(new Run(uri.Host)) { Foreground=Paint.Copper,ToolTip=uri.AbsoluteUri };
+                link.Click+=(s,e)=> {
+                    try {Process.Start(new ProcessStartInfo(uri.AbsoluteUri) {UseShellExecute=true});}
+                    catch(Exception error){Tell("No se pudo abrir la fuente. "+error.Message);}
+                };
+                attribution.Inlines.Add(link);
+            }
+            target.Children.Add(attribution);
         }
         private void OpenProfiles()
         {
@@ -271,7 +398,7 @@ namespace GameShow
             BeginPanel("¿Lanzar "+game.Title+"?");
             var text=Paint.Text("Se pausará la música y GameShow quedará en la bandeja. Volverá al finalizar la sesión; también puedes restaurarlo desde su icono.",15);text.TextWrapping=TextWrapping.Wrap;panel.Children.Add(text);
             panel.Children.Add(Paint.Command("Confirmar lanzamiento",async()=> {var current=game.Launch(profiles);if(current==null){Tell("Los archivos cambiaron.");return;}await StartSession(current.StartInfo(),TimeSpan.FromHours(12));},true));
-            panel.Children.Add(Paint.Command("Cancelar",()=>overlay.Visibility=Visibility.Collapsed));
+            panel.Children.Add(Paint.Command("Cancelar",ClosePanel));
         }
         private void HideToTray()
         {
@@ -303,55 +430,138 @@ namespace GameShow
             foreach(string mode in new[]{"parent","short","error","timeout"})
             {string value=mode;panel.Children.Add(Paint.Command(value,()=>PrepareFixture(value)));}
         }
-        internal void Capture(string path,int selection)
+        internal void Capture(string path)
         {
-            if(selection>0){reduced=selection==2;Choose();}
-            var content=(FrameworkElement)Content;content.Measure(new Size(1440,1000));content.Arrange(new Rect(0,0,1440,1000));content.UpdateLayout();
-            var bitmap=new RenderTargetBitmap(2160,1500,144,144,PixelFormats.Pbgra32);bitmap.Render(content);var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            var content=(FrameworkElement)Content;
+            content.Measure(new Size(1440,1000));content.Arrange(new Rect(0,0,1440,1000));content.UpdateLayout();
+            var bitmap=new RenderTargetBitmap(2160,1500,144,144,PixelFormats.Pbgra32);bitmap.Render(content);
+            var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));
             using(var file=File.Create(path))encoder.Save(file);
         }
+
+        internal void CaptureSuite(string folder)
+        {
+            Game game=string.IsNullOrEmpty(folder)?games.FirstOrDefault():games.FirstOrDefault(g=>g.Folder.Equals(folder,StringComparison.OrdinalIgnoreCase));
+            if(game==null)throw new FormatException("La captura requiere una entrada del catálogo. Revisa --capture-folder.");
+            Capture(Path.Combine(Game.Data,"GameShow-smoke.png"));
+            ToggleFilters();Capture(Path.Combine(Game.Data,"GameShow-filters.png"));ToggleFilters();
+            Details(game);Capture(Path.Combine(Game.Data,"GameShow-details.png"));
+            var selection=new Selection(games,21,new Random(5));
+            var render=BuildSelection(selection);
+            render(selection.Position(.45));Capture(Path.Combine(Game.Data,"GameShow-selection.png"));
+            render(selection.Stop);Capture(Path.Combine(Game.Data,"GameShow-reveal.png"));
+        }
+
         private void Choose()
         {
             var eligible=VisibleGames().Where(g=>SafeMode||statuses[g]==Detection.Ready).ToList();
             if(eligible.Count==0){Tell("No hay juegos elegibles con estos filtros.");return;}
+
+            int stop=random.Next(19,26);
+            var selection=new Selection(eligible,stop,new Random(random.Next()));
+            var render=BuildSelection(selection);
+            if(reduced){render(stop);return;}
+
+            var time=Stopwatch.StartNew();
+            var timer=new DispatcherTimer(DispatcherPriority.Render) {Interval=TimeSpan.FromMilliseconds(16)};
+            effects.Add(timer);
+            timer.Tick+=(s,e)=> {
+                double progress=reduced?1:Math.Min(1,time.Elapsed.TotalMilliseconds/Selection.DurationMs);
+                render(selection.Position(progress));
+                if(progress==1)timer.Stop();
+            };
+            render(Selection.Start);timer.Start();
+        }
+
+        private Action<double> BuildSelection(Selection selection)
+        {
             BeginPanel("Tu próxima partida");
-            var reel=new UniformGrid {Columns=7,Height=230};panel.Children.Add(reel);
-            Game winner=eligible[random.Next(eligible.Count)];
-            var title=Paint.Text("Descubriendo la colección…",20,Paint.Pearl,true);title.TextWrapping=TextWrapping.Wrap;panel.Children.Add(title);
-            var timer=new DispatcherTimer();effects.Add(timer);int step=0;
-            Action<bool> draw=final=> {
-                reel.Children.Clear();
-                for(int i=0;i<7;i++)
+            var viewport=new Grid { Height=222,ClipToBounds=true };
+            var canvas=new Canvas();viewport.Children.Add(canvas);panel.Children.Add(viewport);
+            var title=Paint.Text("Descubriendo la colección…",19,Paint.Pearl,true);
+            title.TextWrapping=TextWrapping.Wrap;title.Margin=new Thickness(0,8,0,10);panel.Children.Add(title);
+            var winner=selection.VisibleAt(selection.Stop,selection.Stop);
+            var open=Paint.Command("Ver juego",()=>Details(winner),true);
+            open.Visibility=Visibility.Collapsed;open.HorizontalAlignment=HorizontalAlignment.Left;panel.Children.Add(open);
+
+            int current=-1;
+            double position=Selection.Start;
+            Action layout=()=> {
+                if(viewport.ActualWidth<=0)return;
+                double width=viewport.ActualWidth/7;
+                for(int slot=0;slot<canvas.Children.Count;slot++)
                 {
-                    var box=new StackPanel {Margin=new Thickness(5)};
-                    bool reveal=final||i<3;
-                    if(reveal){var game=i==3&&final?winner:eligible[random.Next(eligible.Count)];var poster=new Poster {Height=180};poster.Show(game,artwork.Get(game));box.Children.Add(poster);var label=Paint.Text(game.Title,10,Paint.Pearl);label.TextTrimming=TextTrimming.CharacterEllipsis;label.ToolTip=game.Title;box.Children.Add(label);}
-                    else {var mystery=Paint.Text("?",62,Paint.Red,true);mystery.HorizontalAlignment=HorizontalAlignment.Center;mystery.VerticalAlignment=VerticalAlignment.Center;box.Children.Add(new Border {Height=180,Background=Paint.Background,BorderBrush=Paint.Edge,BorderThickness=new Thickness(1),Child=mystery});box.Children.Add(Paint.Text("Por descubrir",10,Paint.Muted));}
-                    reel.Children.Add(new Border {BorderBrush=i==3?Paint.Red:Paint.Edge,BorderThickness=new Thickness(i==3?2:0),Child=box});
+                    var card=(Border)canvas.Children[slot];
+                    card.Width=width-8;
+                    Canvas.SetLeft(card,(slot-(position-current))*width+4);
                 }
             };
-            Action finish=()=> {timer.Stop();draw(true);title.Text=winner.Title;panel.Children.Add(Paint.Command("Ver juego",()=>Details(winner),true));};
-            draw(false);
-            if(reduced){finish();return;}
-            timer.Interval=TimeSpan.FromMilliseconds(70);
-            timer.Tick+=(s,e)=> {
-                if(overlay.Visibility!=Visibility.Visible){timer.Stop();return;}
-                if(++step>=20||reduced){finish();return;}
-                draw(false);
-                var slide=new TranslateTransform();reel.RenderTransform=slide;
-                slide.BeginAnimation(TranslateTransform.XProperty,new DoubleAnimation(-18,0,TimeSpan.FromMilliseconds(100)));
-                timer.Interval=TimeSpan.FromMilliseconds(70+step*step*.9);
-            };timer.Start();
+            viewport.SizeChanged+=(s,e)=>layout();
+            return next=> {
+                position=next;
+                int index=(int)Math.Floor(position);
+                if(index!=current)
+                {
+                    current=index;canvas.Children.Clear();
+                    for(int offset=-3;offset<=4;offset++)
+                    {
+                        Game game=selection.VisibleAt(index+offset,index);
+                        var box=new StackPanel {Margin=new Thickness(4)};
+                        if(game==null)
+                        {
+                            var mystery=Paint.Text("?",58,Paint.Copper,true);
+                            mystery.HorizontalAlignment=HorizontalAlignment.Center;mystery.VerticalAlignment=VerticalAlignment.Center;
+                            box.Children.Add(new Border {Height=174,Background=Paint.Background,Child=mystery});
+                            box.Children.Add(Paint.Text("Por descubrir",10,Paint.Muted));
+                        }
+                        else
+                        {
+                            var poster=new Poster {Height=174};poster.Show(game,artwork.Get(game));box.Children.Add(poster);
+                            var label=Paint.Text(game.Title,10);label.TextTrimming=TextTrimming.CharacterEllipsis;label.ToolTip=game.Title;box.Children.Add(label);
+                        }
+                        canvas.Children.Add(new Border {Height=207,BorderBrush=offset==0?Paint.Copper:Paint.Edge,
+                            BorderThickness=new Thickness(offset==0?2:1),Background=Paint.Panel,Child=box,ClipToBounds=true});
+                    }
+                }
+                layout();
+                if(index==selection.Stop)
+                {
+                    title.Text=winner.Title;
+                    open.Visibility=Visibility.Visible;
+                }
+            };
         }
+
         internal async Task RunUiFixtures()
         {
             try
             {
                 if(Icon==null||tray.Icon==null)throw new Exception("Window/tray icon missing");
                 search.Text="synthetic-no-match";if(covers.Children.Count!=1||!(covers.Children[0] is TextBlock))throw new Exception("Search empty state failed");search.Text="";
+                if(!HandleKey(Key.F,ModifierKeys.Control))throw new Exception("Search keyboard shortcut failed");
+                filterButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if(filterPanel.Visibility!=Visibility.Visible || !filterPanel.Children.OfType<WrapPanel>().Any(p=>p.Children.OfType<ToggleButton>().Any()))throw new Exception("Filter chips missing");
+                SendEscape();
+                if(filterPanel.Visibility==Visibility.Visible)throw new Exception("Escape did not close filters");
+                ((Button)covers.Children[0]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var info=panel.Children.OfType<DockPanel>().Single().Children.OfType<StackPanel>().Single();
+                if(!info.Children.OfType<TextBlock>().Any(t=>t.Text=="Controles")||!IsVisible)throw new Exception("Non-modal detail panel missing");
+                SendEscape();
+                if(overlay.Visibility!=Visibility.Collapsed)throw new Exception("Escape did not close details");
                 reduced=true;Choose();
-                if(!panel.Children.OfType<UniformGrid>().Any(g=>g.Children.Count==7))throw new Exception("Seven-card reduced selection failed");
-                overlay.Visibility=Visibility.Collapsed;
+                var reel=panel.Children.OfType<Grid>().Single().Children.OfType<Canvas>().Single();
+                if(reel.Children.Count!=8||!panel.Children.OfType<Button>().Any(b=>b.Visibility==Visibility.Visible&&((TextBlock)b.Content).Text=="Ver juego"))throw new Exception("Reduced selection failed");
+                ClosePanel();
+                reduced=false;Choose();
+                var reveal=panel.Children.OfType<Button>().Single(b=>((TextBlock)b.Content).Text=="Ver juego");
+                if(reveal.Visibility==Visibility.Visible)throw new Exception("Selection revealed before animation");
+                var spinClock=Stopwatch.StartNew();
+                while(reveal.Visibility!=Visibility.Visible&&spinClock.Elapsed.TotalSeconds<7)await Task.Delay(50);
+                if(reveal.Visibility!=Visibility.Visible)throw new Exception("Animated selection did not stop");
+                var finalCards=panel.Children.OfType<Grid>().Single().Children.OfType<Canvas>().Single().Children;
+                for(int index=4;index<finalCards.Count;index++)
+                    if(((StackPanel)((Border)finalCards[index]).Child).Children.OfType<Poster>().Any())throw new Exception("A future card was revealed at the stop");
+                ClosePanel();
                 foreach(string mode in new[]{"parent","short","error","timeout"})
                 {
                     PrepareFixture(mode);FixtureConfirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -372,10 +582,16 @@ namespace GameShow
                 }
                 await Task.Delay(700);
                 string marker=Path.Combine(Game.Data,"fixture-completed.tmp");if(File.Exists(marker))File.Delete(marker);
-                File.WriteAllText(Path.Combine(Game.Data,"ui-fixture.result"),"PASS: real entry point, icons, search, seven-card reduced selection, internal confirmation, hidden window, tray click event, restoration, child, early exit, error and timeout. No games or audio.");
+                File.WriteAllText(Path.Combine(Game.Data,"ui-fixture.result"),"PASS: real entry point, icons, search, keyboard events, filter chips, non-modal details, animated and reduced selection, confirmation, tray click and restore, child, early exit, error and timeout. No games or audio.");
             }
             catch(Exception error){File.WriteAllText(Path.Combine(Game.Data,"ui-fixture.result"),"FAIL: "+error);Environment.ExitCode=1;}
             finally{Close();}
+        }
+        private void SendEscape()
+        {
+            var key=new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(this),Environment.TickCount,Key.Escape) {RoutedEvent=Keyboard.PreviewKeyDownEvent};
+            RaiseEvent(key);
+            if(!key.Handled)throw new Exception("Escape key event was not handled");
         }
     }
     internal static class EntryPoint
@@ -387,6 +603,7 @@ namespace GameShow
         {
             try
             {
+                string captureFolder=null;
                 for(int i=0;i<args.Length;i++)
                 {
                     string arg=args[i];
@@ -395,6 +612,7 @@ namespace GameShow
                     else if(arg=="--fixture-ui")Fixture=true;
                     else if(arg=="--ui-fixture-test"){Fixture=true;UiTest=true;}
                     else if(arg=="--reduced-motion")Reduced=true;
+                    else if(arg=="--capture-folder" && i+1<args.Length)captureFolder=args[++i];
                     else if(arg=="--library-root" && i+1<args.Length){Game.Root=SafePath.Absolute(args[++i]);Demo=false;}
                     else throw new FormatException("Usage: --smoke-test | --fixture-ui | --ui-fixture-test | --enable-launch | --reduced-motion | --library-root path");
                 }
@@ -404,9 +622,7 @@ namespace GameShow
                 var app=new Application();var window=new Shelf(games);
                 if(Smoke)
                 {
-                    window.Capture(Path.Combine(Game.Data,"GameShow-smoke.png"),0);
-                    window.Capture(Path.Combine(Game.Data,"GameShow-selection.png"),1);
-                    window.Capture(Path.Combine(Game.Data,"GameShow-reveal.png"),2);
+                    window.CaptureSuite(captureFolder);
                     window.Close();app.Shutdown();return;
                 }
                 if(Fixture&&!UiTest)window.Loaded+=(s,e)=>window.ShowFixtureMenu();

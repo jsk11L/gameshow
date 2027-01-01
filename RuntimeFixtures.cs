@@ -1,6 +1,8 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
+using System.Text;
 using System.Reflection;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -19,21 +21,79 @@ namespace GameShow
             {
                 var game=new Game("Example|Synthetic|PC|Test|Play.exe|Fixture art|123|2000||");var art=new Artwork(root);
                 Check(art.Get(game)==null,"Missing cover fallback");
-                File.WriteAllText(jpg,"synthetic corrupt cover");Check(art.Get(game)==null,"Corrupt JPG fallback");
+                File.WriteAllText(jpg,"synthetic corrupt cover");art.Clear();Check(art.Get(game)==null,"Corrupt JPG fallback");
                 var image=BitmapSource.Create(2,2,96,96,PixelFormats.Bgr24,null,new byte[]{10,10,220,10,10,220,10,10,220,10,10,220},6);
                 var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(image));using(var output=File.Create(png))encoder.Save(output);
-                Check(art.Get(game)!=null,"PNG fallback after corrupt JPG");File.Delete(jpg);File.Delete(png);
+                art.Clear();Check(art.Get(game)!=null,"PNG fallback after corrupt JPG");File.Delete(jpg);File.Delete(png);
                 var jpeg=new JpegBitmapEncoder();jpeg.Frames.Add(BitmapFrame.Create(image));using(var output=File.Create(named))jpeg.Save(output);
-                Check(art.Get(game)!=null,"Named JPG fallback for PC with ID");
+                art.Clear();Check(art.Get(game)!=null,"Named JPG fallback for PC with ID");
                 var console=new Game("Example|Synthetic|PS2|Test||Fixture art||2000|disc.dat|pcsx2.exe");
                 Check(art.Get(console)!=null,"Named JPG console");File.Delete(named);
                 string namedPng=Path.Combine(root,"Fixture art.png");var namedEncoder=new PngBitmapEncoder();namedEncoder.Frames.Add(BitmapFrame.Create(image));using(var output=File.Create(namedPng))namedEncoder.Save(output);
-                try {Check(art.Get(console)!=null,"Named PNG console");} finally{File.Delete(namedPng);}
+                try
+                {
+                    art.Clear();Check(art.Get(console)!=null,"Named PNG console");
+                    var landscape=BitmapSource.Create(4,2,96,96,PixelFormats.Bgra32,null,new byte[32],16);
+                    var wide=new PngBitmapEncoder();wide.Frames.Add(BitmapFrame.Create(landscape));
+                    using(var output=File.Create(png))wide.Save(output);
+                    var portrait=BitmapSource.Create(2,4,96,96,PixelFormats.Bgra32,null,new byte[32],8);
+                    var tall=new PngBitmapEncoder();tall.Frames.Add(BitmapFrame.Create(portrait));
+                    using(var output=File.Create(namedPng))tall.Save(output);
+                    var cover=(BitmapSource)art.Get(game);
+                    Check(cover.PixelHeight>cover.PixelWidth,"Portrait preferred over horizontal Steam ID cover");
+                }
+                finally{File.Delete(namedPng);}
                 var bad=new Game("Example|Synthetic|PC|Test|Play.exe|../escape||2000||");Check(art.Get(bad)==null,"Unsafe cover key rejected");
-                Check(typeof(RuntimeFixtures).Assembly.GetManifestResourceStream("GameShow.Icon")!=null,"Embedded original icon");
-                Console.WriteLine("PASS: 8 cover/icon checks: JPG, PNG, ID, name, corrupt, missing and unsafe fallback.");
+                using(var icon=typeof(RuntimeFixtures).Assembly.GetManifestResourceStream("GameShow.Icon"))
+                {
+                    var frames=new IconBitmapDecoder(icon,BitmapCreateOptions.None,BitmapCacheOption.OnLoad).Frames;
+                    Check(frames.Select(f=>f.PixelWidth).OrderBy(x=>x).SequenceEqual(new[]{16,24,32,48,64,128,256}),"Seven native icon sizes");
+                    foreach(var frame in frames)
+                    {
+                        var pixels=new FormatConvertedBitmap(frame,PixelFormats.Bgra32,null,0);
+                        var corner=new byte[4];pixels.CopyPixels(new System.Windows.Int32Rect(0,0,1,1),corner,4,0);
+                        var center=new byte[4];pixels.CopyPixels(new System.Windows.Int32Rect(frame.PixelWidth/2,frame.PixelHeight/2,1,1),center,4,0);
+                        Check(corner[3]==0&&center[3]>0,"Icon transparency at "+frame.PixelWidth);
+                    }
+                }
+                Console.WriteLine("PASS: cover priority and fallback, plus seven transparent icon sizes.");
             }
             finally {foreach(string file in new[]{jpg,png,named,Path.Combine(root,"Fixture art.png")})if(File.Exists(file))File.Delete(file);Directory.Delete(root);}
+        }
+        private static void DetailsAndSelectionFixtures()
+        {
+            string tsv=Path.Combine(Game.Data,"details-fixture-"+Guid.NewGuid().ToString("N")+".tsv");
+            try
+            {
+                Check(DetailsCatalog.Load(tsv).For("orbital")==GameDetails.Empty,"Missing TSV fallback");
+                File.WriteAllText(tsv,"orbital\tÓrbita de prueba\t87\thttps://example.com/score\tFlechas\tManual local\n"+
+                    "other\t\t101\tSin fuente\t\t\nmalformed\tmissing cells\ndup\ta\t\t\t\t\nDUP\tb\t\t\t\t",new UTF8Encoding(true));
+                var details=DetailsCatalog.Load(tsv);
+                var orbital=details.For("ORBITAL");
+                Check(orbital.Description=="Órbita de prueba"&&orbital.Score=="87"&&orbital.Controls=="Flechas"&&orbital.ControlsSource=="Manual local","UTF-8 six-column record");
+                Check(details.For("other").Score==null&&details.For("dup")==GameDetails.Empty&&details.Ignored==2,"Invalid and duplicate TSV handling");
+                Check(GameDetails.SourceLink(orbital.ScoreSource)!=null,"HTTPS attribution link");
+                foreach(string url in new[]{"https://user@example.com/","http://example.com/","file:///C:/test","https://127.0.0.1/","Descripción https://example.com/"})
+                    Check(GameDetails.SourceLink(url)==null,"Unsafe attribution link: "+url);
+                File.WriteAllBytes(tsv,new byte[]{0xC3,0x28});
+                Check(DetailsCatalog.Load(tsv).Error!=null,"Invalid UTF-8 reported");
+            }
+            finally{if(File.Exists(tsv))File.Delete(tsv);}
+
+            var games=Enumerable.Range(0,5).Select(i=>new Game("Fixture"+i+"|Synthetic "+i+"|PC|Test|Play.exe|||2000||")).ToArray();
+            var spin=new Selection(games,23,new Random(89));
+            var same=new Selection(games,23,new Random(89));
+            var otherStop=new Selection(games,24,new Random(89));
+            for(int index=0;index<=23;index++)
+            {
+                Check(spin.VisibleAt(index,index)==same.VisibleAt(index,index),"Fixture order is deterministic");
+                Check(spin.VisibleAt(index,index)==otherStop.VisibleAt(index,index),"Stop does not change the order");
+                Check(spin.VisibleAt(index+1,index)==null,"Future card concealed at every tick and after stop");
+            }
+            Check(Enumerable.Range(0,5).Select(i=>spin.VisibleAt(i,i)).Distinct().Count()==5,"Sequence passes through each game in a shuffled batch");
+            Check(spin.Position(0)==Selection.Start&&spin.Position(1)==23&&spin.Position(2)==23,"Exact bounded stop");
+            Check(spin.Position(.25)-spin.Position(0)>spin.Position(1)-spin.Position(.75),"Reel deceleration");
+            Console.WriteLine("PASS: local details, safe source links, deterministic sequence, exact stop and concealed future cards.");
         }
         private static void MusicStateFixtures()
         {
@@ -82,6 +142,7 @@ namespace GameShow
         internal static void Run()
         {
             CoverFixtures();
+            DetailsAndSelectionFixtures();
             MusicStateFixtures();
             var list=new TrackList(Path.Combine(Game.Data,"absent-fixture-music"));
             Check(list.Find(0,p=>false)==null,"Missing music");

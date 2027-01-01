@@ -11,10 +11,19 @@ namespace GameShow
     internal sealed class Artwork
     {
         private readonly string root;
+        private readonly System.Collections.Generic.Dictionary<Game,ImageSource> cache = new System.Collections.Generic.Dictionary<Game,ImageSource>();
         internal Artwork() : this(Path.Combine(Game.Data,"Covers")) { }
         internal Artwork(string root) { this.root=root; }
+        internal void Clear() { cache.Clear(); }
         internal ImageSource Get(Game game)
         {
+            ImageSource image;
+            if(!cache.TryGetValue(game,out image)) cache[game]=image=Read(game);
+            return image;
+        }
+        private ImageSource Read(Game game)
+        {
+            ImageSource landscape=null;
             var keys=new System.Collections.Generic.List<string>();
             if(game.Platform=="PC"&&game.Steam!=""&&game.Steam.All(c=>c>='0'&&c<='9')) keys.Add(game.Steam);
             keys.Add(game.Art);
@@ -30,7 +39,9 @@ namespace GameShow
                         using(var file=File.OpenRead(path))
                         {
                             var image=new BitmapImage(); image.BeginInit(); image.CacheOption=BitmapCacheOption.OnLoad;
-                            image.DecodePixelWidth=420; image.StreamSource=file; image.EndInit(); image.Freeze(); return image;
+                            image.DecodePixelWidth=420; image.StreamSource=file; image.EndInit(); image.Freeze();
+                            if(image.PixelHeight>=image.PixelWidth) return image;
+                            if(landscape==null) landscape=image;
                         }
                     }
                     catch(IOException) { }
@@ -40,7 +51,7 @@ namespace GameShow
                     catch(ArgumentException) { }
                 }
             }
-            return null;
+            return landscape;
         }
     }
     internal sealed class Poster : FrameworkElement
@@ -58,7 +69,7 @@ namespace GameShow
             dc.PushClip(new RectangleGeometry(rect,3,3));
             if (Art != null)
             {
-                dc.DrawRectangle(Paint.Color("#211716"),null,rect);
+                dc.DrawRectangle(Paint.Color("#131316"),null,rect);
                 double scale = Math.Min(w/Art.Width,h/Art.Height);
                 double aw = Art.Width * scale, ah = Art.Height * scale;
                 dc.DrawImage(Art,new Rect((w-aw)/2,(h-ah)/2,aw,ah));
@@ -128,7 +139,6 @@ namespace GameShow
                 null,new Rect(0,h*.43,w,h*.57));
             dc.DrawLine(new Pen(Paint.Color("#90EAB18B"),1),new Point(w*.39,h*.66),new Point(w*.61,h*.66));
             Put(dc,g.Platform,w,h*.75,Math.Max(7,w*.09),"Consolas",Paint.Pearl,false);
-            Put(dc,g.Year,w,h*.91,Math.Max(7,w*.055),"Consolas",Paint.Color("#9DEEFF"),false);
         }
 
         private static void Put(DrawingContext dc,string text,double width,double y,double font,string family,Brush brush,bool wrap)

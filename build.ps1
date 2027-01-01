@@ -22,7 +22,7 @@ $references += '/reference:' + (Join-Path $framework 'System.Drawing.dll')
 if ($LASTEXITCODE) { throw 'Icon builder compilation failed.' }
 & "$output\GameShow.IconBuilder.exe" "$output\GameShow.ico"
 if ($LASTEXITCODE) { throw 'Original icon generation failed.' }
-$sources = 'Catalog.cs','Artwork.cs','UI.cs','Music.cs','Session.cs' | ForEach-Object { Join-Path $SourceDirectory $_ }
+$sources = 'Catalog.cs','Artwork.cs','UI.cs','Music.cs','Session.cs','Details.cs','Selection.cs' | ForEach-Object { Join-Path $SourceDirectory $_ }
 & (Join-Path $framework 'csc.exe') /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 "/out:$output\GameShow.exe" "/win32icon:$output\GameShow.ico" "/resource:$output\GameShow.ico,GameShow.Icon" @references @sources
 if ($LASTEXITCODE) { throw "Launcher compilation failed ($LASTEXITCODE)." }
 $testSources = @($sources) + @('Tests.cs','RuntimeFixtures.cs' | ForEach-Object { Join-Path $SourceDirectory $_ })

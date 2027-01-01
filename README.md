@@ -49,7 +49,7 @@ Generate screenshots without opening a visible window or inspecting a library:
 Start-Process -FilePath (Join-Path $demoOutput 'GameShow.exe') -ArgumentList '--smoke-test' -WindowStyle Hidden -Wait
 ```
 
-This writes `GameShow-smoke.png`, `GameShow-selection.png` and `GameShow-reveal.png` beside the executable. To verify tray transitions and harmless child processes through the real entry point:
+This writes `GameShow-smoke.png`, `GameShow-filters.png`, `GameShow-details.png`, `GameShow-selection.png` and `GameShow-reveal.png` beside the executable. The capture uses any local covers and details already present. Add `--capture-folder "entry-folder"` after `--smoke-test` to select the detail card by its catalog folder key. To verify tray transitions and harmless child processes through the real entry point:
 
 ```powershell
 Start-Process -FilePath (Join-Path $demoOutput 'GameShow.exe') -ArgumentList '--ui-fixture-test' -WindowStyle Hidden -Wait
@@ -63,6 +63,8 @@ To use your own catalog, pass its path explicitly with `build.ps1 -CatalogPath <
 The app remains in demo mode until you supply `--library-root <absolute-local-directory>`. Add `--enable-launch` to enable the internal launch confirmation. Use files you are authorized to access. Rooted catalog paths, traversal and reparse points are rejected. Locating files does not verify installation completeness, media integrity or emulator BIOS requirements.
 
 Optional local assets belong beside the executable: `Covers/<SteamID>.jpg|png` or `Covers/<cover-name>.jpg|png`, `Music/01.wav` through `10.wav` with MP3 alternatives, and `emuladores.tsv` saved through the emulator panel. The app does not download assets. If Windows prevents job-object assignment, only the initial process can be followed and the result states that limitation.
+
+`Details.tsv` is an optional UTF-8 file beside the executable. Use six tab-separated columns with no header: catalog folder key, description, Metascore (`0`–`100`), score source or caveat, controls, and controls source. Leave unavailable fields empty and keep each record on one line. Missing values show as unverified, and duplicate folder keys are excluded. Text attribution stays in the panel. A complete HTTPS URL with a DNS host and no credentials appears as a link. Refresh with F5 after adding or updating the local files. Covers prefer portrait art among matches and preserve the original aspect ratio.
 
 ## Project structure
 
