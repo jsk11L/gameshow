@@ -1,0 +1,7 @@
+# Folder|Title|Platform|Genre|Executable|Cover name|Steam ID|Year|Disc image|Bundled emulator
+sample-orbit|Orbit Workshop|PC|Puzzle|sample.exe|Orbit Workshop||2026||
+sample-garden|Clockwork Garden|PC|Adventure|sample.exe|Clockwork Garden||2026||
+sample-dunes|Dunes of Tomorrow|PC|Exploration|sample.exe|Dunes of Tomorrow||2026||
+sample-relay|Signal Relay|PC|Puzzle|sample.exe|Signal Relay||2026||
+sample-harbor|Paper Harbor|PC|Adventure|sample.exe|Paper Harbor||2026||
+sample-summit|Cloud Summit|PC|Exploration|sample.exe|Cloud Summit||2026||
